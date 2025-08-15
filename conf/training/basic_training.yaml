@@ -1,2 +1,7 @@
 name: THCTrain
 epochs: 100
+site_weight_cap: 10.0
+lambda_max: 0.10
+warmup_epochs: 5
+target_sensitivity: 0.80
+threshold_metric: target_sens

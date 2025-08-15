@@ -14,6 +14,36 @@ import networkx as nx
 import math
 from torch.autograd import Function
 
+""" Gradient Reversal Layer for Domain Adaptation """
+
+class GradientReversalFn(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, x, lambd):
+        ctx.lambd = lambd
+        return x.view_as(x)
+    @staticmethod
+    def backward(ctx, grad_output):
+        return -ctx.lambd * grad_output, None
+
+class GradientReversal(nn.Module):
+    def __init__(self, lambd=1.0):
+        super().__init__()
+        self.lambd = lambd
+    def forward(self, x):
+        return GradientReversalFn.apply(x, self.lambd)
+
+class SiteHead(nn.Module):
+    def __init__(self, in_dim, n_sites, hidden=128, dropout=0.2):
+        super().__init__()
+        self.net = nn.Sequential(
+            nn.Linear(in_dim, hidden),
+            nn.ReLU(inplace=True),
+            nn.Dropout(dropout),
+            nn.Linear(hidden, n_sites)
+        )
+    def forward(self, h):
+        return self.net(h)  # logits (B, n_sites)
+
 class PositionalEncoding(nn.Module):
     def __init__(self, d_model, max_len=5000):
         super(PositionalEncoding, self).__init__()
@@ -58,7 +88,7 @@ class TimePointsTransformerModel(nn.Module):
 class FNCCustomMultiheadAttention(nn.Module):
     def __init__(self, embed_dim, num_heads, q_dim):
         super(FNCCustomMultiheadAttention, self).__init__()
-        
+        print(f"FNCCustomMultiheadAttention: embed_dim={embed_dim}, num_heads={num_heads}, q_dim={q_dim}")  
         # Ensure the embedding dimension is divisible by the number of heads
         assert embed_dim % num_heads == 0, "Embedding dimension must be divisible by the number of heads."
         k_dim = q_dim
@@ -164,6 +194,10 @@ class SpatioTemporalModel(nn.Module):
         self.dataloaders = dataloader
         
         device = 'cuda:0' if torch.cuda.is_available() else 'cpu'
+        # device  = 'mps' if torch.backends.mps.is_available() else device
+
+        if device == 'mps':
+            print("Using MPS device for computations.")
 
             
         if self.sweep_type == SweepType.BRAIN_GNN:
@@ -176,8 +210,20 @@ class SpatioTemporalModel(nn.Module):
             n_layers = [int(float(numeric_string)) for numeric_string in str(self.n_bgnn_layers[0]).split(',')]
             n_fc_layers = [int(float(numeric_string)) for numeric_string in str(self.n_fc_layers[0]).split(',')]
             
-            self.meta_layer = Network(self.num_nodes,self.bgnn_ratio,1,n_layers,n_fc_layers,self.n_clustered_communities, self.dropout).to(device)
+            self.meta_layer = Network(self.num_nodes,self.bgnn_ratio,2,n_layers,n_fc_layers,self.n_clustered_communities, self.dropout).to(device).float()
             # self.meta_layer = Network(cfg.model.fnc_embed_dim,self.bgnn_ratio,1,n_layers,n_fc_layers,self.n_clustered_communities, self.dropout).to(device)
+            emb_dim = self.meta_layer.dim3
+
+            self.cls_head_is_inside_meta = True
+            self.n_sites = getattr(cfg.dataset, "n_sites", None)
+            self.grl_lambda0 = getattr(cfg.model, "grl_lambda", 0.1)
+            print(f'Using BrainGNN with {self.n_bgnn_layers} layers and n_sites: {self.n_sites}, GRL lambda: {self.grl_lambda0}')
+            self.use_site_adv = (self.n_sites is not None and self.n_sites > 1 and self.grl_lambda0 > 0.0)
+            if self.use_site_adv:
+                print(f"Using site adversarial training with GRL lambda: {self.grl_lambda0}")
+                # Initialize GRL and Site Head
+                self.grl = GradientReversal(self.grl_lambda0)
+                self.site_head = SiteHead(emb_dim, self.n_sites, hidden=256, dropout=self.dropout).to(device).float()
 
         if self.conv_strategy == ConvStrategy.TCN_ENTIRE:
             if cfg.model.tcn_hidden_units == 8:
@@ -205,12 +251,15 @@ class SpatioTemporalModel(nn.Module):
 
 
             self.timepointattention =  TimePointsTransformerModel(d_model=self.num_nodes, nhead=cfg.model.timepoints_attnhead, num_layers=1)
-
+            print(f"size_per_block: {size_per_block}, num_heads: {cfg.model.fnc_attnhead}")
             self.fnc_attention_module = FNCCustomMultiheadAttention(embed_dim= size_per_block, num_heads=cfg.model.fnc_attnhead, q_dim=cfg.model.fnc_embed_dim)
         
         elif self.pooling == PoolingStrategy.CONCAT:
             self.pre_final_linear = nn.Linear(self.num_nodes * self.NODE_EMBED_SIZE, self.NODE_EMBED_SIZE)
 
+    def set_grl_lambda(self, lambd: float):
+        if hasattr(self, "grl"):
+            self.grl.lambd = float(lambd)
     
     def compute_sfnc_attention(self, x):
         # x: (batch_size, num_nodes, num_timepoints)
@@ -267,6 +316,10 @@ class SpatioTemporalModel(nn.Module):
     def forward(self, data, time_series, edge_index_tensor, edge_attr_tensor, node_feature, pseudo_torch, batch_tensor):
         # # Copy tensors and convert to CUDA if available, with appropriate precision
         device = 'cuda:0' if torch.cuda.is_available() else 'cpu'
+        # device  = 'mps' if torch.backends.mps.is_available() else device
+
+        print("time_series.shape:", time_series.shape)
+        print("self.num_time_length:", self.num_time_length)
 
         #Performing multilevel temporal feature capture
         x = time_series.view(-1, 1, self.num_time_length)
@@ -275,6 +328,12 @@ class SpatioTemporalModel(nn.Module):
         batch_size = len(data.y)#int(data.batch.shape[0] / self.num_nodes)
 
         # Reshape the tensor
+        print("x.shape:", x.shape)
+        print("batch_size:", batch_size)
+        print("self.num_nodes:", self.num_nodes)
+        print("self.num_time_length:", self.num_time_length)
+        print(f"x shape before view: {x.shape}, expected size: {batch_size * self.num_nodes * 3 * self.num_time_length}")
+        assert x.shape[0] % self.num_nodes == 0, "x must be divisible by num_nodes"
         x = x.view(batch_size, self.num_nodes, 3, self.num_time_length)
         x = x.permute(0, 2, 1, 3).contiguous().view(batch_size, self.num_nodes, -1)
         original_number_timepoints = self.num_time_length
@@ -351,6 +410,13 @@ class SpatioTemporalModel(nn.Module):
         x = corr.reshape(-1, corr.shape[-1]).to(device)
         # x = atten_output.reshape(-1, atten_output.shape[-1]).to(device)
         
-        x, allpools, scores, edge_attr = self.meta_layer(x, edge_index_tensor, batch_tensor, new_edge_attr,pseudo_torch)
-
-        return x, allpools, scores, sfnc_matrix, corr
+        # x, allpools, scores, edge_attr = self.meta_layer(x, edge_index_tensor, batch_tensor, new_edge_attr,pseudo_torch)
+        h, logits, allpools, scores, edge_attr = self.meta_layer(x, edge_index_tensor, batch_tensor, new_edge_attr, pseudo_torch) # h: (B, emb_dim), logits: (B,2)
+        print(f"Shape of h: {h.shape}, logits: {logits.shape}")
+        # Site branch via GRL
+        site_logits = None
+        if self.use_site_adv:
+            site_logits = self.site_head(self.grl(h))  # (B, n_sites)
+            print(f"Shape of site_logits: {site_logits.shape}")
+        # return x, allpools, scores, sfnc_matrix, corr
+        return logits, site_logits, h, allpools, scores, sfnc_matrix, corr

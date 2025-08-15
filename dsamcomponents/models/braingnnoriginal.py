@@ -13,7 +13,7 @@ from dsamcomponents.models.bgnngingraphconv import MyGINConv
 
 ##########################################################################################################################
 class Network(torch.nn.Module):
-    def __init__(self, indim, ratio, nclass, n_hidden_layers, n_fc_layers, k=7, dropout=0.2, R=100):
+    def __init__(self, indim, ratio, nclass, n_hidden_layers, n_fc_layers, k=7, dropout=0.2, R=200):
         # self, indim, ratio, nclass, n_hidden_layers, n_fc_layers, k, fc_dropout=0.2,R=100
         '''
 
@@ -29,7 +29,7 @@ class Network(torch.nn.Module):
         self.dropout = dropout
         self.dim1 =n_hidden_layers[0] #64
         self.dim2 = n_hidden_layers[1]#64
-        self.dim3 = 512
+        self.dim3 = 512 # embedding dimensions of the final layer
         self.dim4 = 256
         self.dim5 = 8
         self.k = k
@@ -42,12 +42,16 @@ class Network(torch.nn.Module):
         self.conv2 = MyGINConv(self.dim1, self.dim2, self.n2, normalize=False)
         self.pool2 = TopKPooling(self.dim2, ratio=ratio, multiplier=1, nonlinearity=torch.sigmoid)
 
+        # Fully Connected Layers
+        # concat(x1,x2) -> fc1 -> fc2 -> h ; then cls_head(h) -> logits
         #self.fc1 = torch.nn.Linear((self.dim2) * 2, self.dim2)
         self.fc1 = torch.nn.Linear((self.dim1+self.dim2)*2, self.dim2)
         self.bn1 = torch.nn.BatchNorm1d(self.dim2)
         self.fc2 = torch.nn.Linear(self.dim2, self.dim3)
         self.bn2 = torch.nn.BatchNorm1d(self.dim3)
-        self.fc3 = torch.nn.Linear(self.dim3, 2)
+        # self.fc3 = torch.nn.Linear(self.dim3, 2)
+        self.cls_head = torch.nn.Linear(self.dim3, nclass) # Classification head
+
 
 
 
@@ -71,12 +75,26 @@ class Network(torch.nn.Module):
         x = torch.cat([x1,x2], dim=1)
         x = self.bn1(F.relu(self.fc1(x)))
         x = F.dropout(x, p=self.dropout, training=self.training)
-        x = self.bn2(F.relu(self.fc2(x)))
-        x= F.dropout(x, p=self.dropout, training=self.training)
-        x =self.fc3(x)
+        # x = self.bn2(F.relu(self.fc2(x))) 
+        # x= F.dropout(x, p=self.dropout, training=self.training)
+        # x =self.fc3(x)
+        h = self.bn2(F.relu(self.fc2(x))) # graph embedding
+        h = F.dropout(h, p=self.dropout, training=self.training)
+
+        logits = self.cls_head(h)  # logits for classification (Batch, nclass)
+
+        pools = [self.pool1, self.pool2]
+        scores = [torch.sigmoid(score1).view(x.size(0), -1), torch.sigmoid(score2).view(x.size(0), -1)]
+
+        # Return logits, pools, scores, edge_attr
+        # logits: (Batch, nclass)
+        # pools: list of pooling layers used
+        # scores: list of scores from pooling layers
+        # edge_attr: updated edge attributes after augmentation
+        return h, logits, pools, scores, edge_attr
 
 
-        return x, [self.pool1,self.pool2], [torch.sigmoid(score1).view(x.size(0),-1), torch.sigmoid(score2).view(x.size(0),-1)], edge_attr
+        # return x, [self.pool1,self.pool2], [torch.sigmoid(score1).view(x.size(0),-1), torch.sigmoid(score2).view(x.size(0),-1)], edge_attr
         # return x, [self.pool1, self.pool2], [score1, score2], edge_attr
 
 

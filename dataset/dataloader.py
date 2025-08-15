@@ -14,12 +14,164 @@ from enum import Enum, unique
 from typing import NoReturn, Dict, Any
 import random
 from torch.utils.data import  random_split
+from collections import defaultdict
+
+
+# --- helper: pull arrays from a (sub)dataset -------------------------------
+def _extract_y_sites_indices(ds):
+    """Return np arrays: y (int64), site_codes (int64), idx (np.arange)."""
+    n = len(ds)
+    y = np.empty(n, dtype=np.int64)
+    sites = np.empty(n, dtype=np.int64)
+    for i, d in enumerate(ds):
+        # labels: e.g., tensor([0]) -> 0
+        y[i] = int(d.y.item()) if hasattr(d.y, "item") else int(d.y)
+        # sites: must be integer codes (long). If you still have strings, encode them earlier.
+        if not hasattr(d, "site"):
+            raise ValueError("Sample is missing 'site'. Make sure you set data.site in the dataset.")
+        sites[i] = int(d.site.item()) if hasattr(d.site, "item") else int(d.site)
+    idx = np.arange(n, dtype=np.int64)
+    return y, sites, idx
+
+
+# --- helper: LOSO splits over a full dataset --------------------------------
+def _loso_splits(full_dataset):
+    """Yield (heldout_site_code, train_idx, test_idx) where groups are site codes."""
+    y, sites, idx = _extract_y_sites_indices(full_dataset)
+    for s in np.unique(sites):
+        test_idx = idx[sites == s]
+        train_idx = idx[sites != s]
+        yield int(s), train_idx, test_idx
+
+
+# --- helper: inner Stratified-Group-K-Fold on a subdataset -------------------
+def _inner_sgkf_splits(trainval_ds, n_splits=4, random_state=1111):
+    """
+    Returns a generator of (tr_idx, val_idx) for inner CV.
+    Uses your StratifiedGroupKFold class (labels stratified, groups by site).
+    """
+    y, sites, idx = _extract_y_sites_indices(trainval_ds)
+    n_groups = len(np.unique(sites))
+    n_splits_eff = min(n_splits, n_groups) if n_groups > 1 else 2
+    if n_splits_eff < n_splits:
+        print(f"[inner] Reducing n_splits from {n_splits} -> {n_splits_eff} due to limited site count.")
+
+    sgkf = StratifiedGroupKFold(n_splits=n_splits_eff, random_state=random_state)
+    split_gen = sgkf.split(np.zeros((len(idx), 1)), y, groups=sites)
+    for tr_mask, val_mask in split_gen:
+        yield idx[tr_mask], idx[val_mask]
+
+
+# --- main: refactored init_dataloader_with_edges ----------------------------
+def init_dataloader_abide(cfg: DictConfig,
+                               final_timeseries: torch.Tensor,
+                               final_pearson: torch.Tensor,
+                               labels: torch.Tensor,
+                               dataset):
+    """
+    Outer = LOSO (groups=site), Inner = StratifiedGroupKFold on remaining sites.
+    Returns loaders for the FIRST inner fold of the (optionally) selected outer fold.
+    """
+    # sanity prints
+    print(f"Dataset size: {len(dataset)}")
+    print(f"y dtype/shape: {dataset.data.y.dtype} / {dataset.data.y.shape}")
+    print(f"x dtype/shape: {dataset.data.x.dtype} / {dataset.data.x.shape}")
+    print(f"edge_index shape: {dataset.data.edge_index.shape}")
+    if dataset.data.edge_attr is not None:
+        print(f"edge_attr shape: {dataset.data.edge_attr.shape}")
+    print("Unique labels:", torch.unique(dataset.data.y))
+    if not hasattr(dataset[0], "site"):
+        raise ValueError("Dataset samples lack 'site'. Ensure you set data.site for each sample.")
+
+    # config knobs (with sensible defaults)
+    N_INNER_SPLITS: int = getattr(cfg, "n_inner_splits", 4)
+    ONLY_HELDOUT_SITE: int | None = getattr(cfg, "only_heldout_site", None)  # site code to test, or None=all
+    BATCH_SIZE: int = cfg.dataset.batch_size
+    DROP_LAST_TRAIN: bool = getattr(cfg.dataset, "drop_last", True)
+    PIN: bool = True
+
+    # --- Outer loop: LOSO over sites ---------------------------------------
+    chosen_outer = None
+    for heldout_site, trainval_idx, test_idx in _loso_splits(dataset):
+        if (ONLY_HELDOUT_SITE is not None) and (heldout_site != ONLY_HELDOUT_SITE):
+            continue
+        chosen_outer = (heldout_site, trainval_idx, test_idx)
+        # if user asked for just one site, break on first match
+        if ONLY_HELDOUT_SITE is not None:
+            break
+
+    if chosen_outer is None:
+        raise RuntimeError("No outer LOSO split selected. Check 'only_heldout_site' or dataset sites.")
+
+    heldout_site, trainval_idx, test_idx = chosen_outer
+    X_trainval = dataset[torch.tensor(trainval_idx)]
+    X_test_out = dataset[torch.tensor(test_idx)]
+
+    # quick stats
+    y_all, sites_all, _ = _extract_y_sites_indices(dataset)
+    y_trv, sites_trv, _ = _extract_y_sites_indices(X_trainval)
+    y_tst, sites_tst, _ = _extract_y_sites_indices(X_test_out)
+
+    print(f"[OUTER] Held-out site code: {heldout_site} | train+val: {len(X_trainval)} | test: {len(X_test_out)}")
+    print(f"[OUTER] Train+Val label counts: {np.bincount(y_trv)} | Test label counts: {np.bincount(y_tst)}")
+
+    # --- Inner loop: SGKF across remaining sites ---------------------------
+    inner_generator = _inner_sgkf_splits(X_trainval, n_splits=N_INNER_SPLITS, random_state=1111)
+
+    # Take the FIRST inner split (you can loop over all for HP search)
+    try:
+        inner_tr_idx, inner_val_idx = next(inner_generator)
+    except StopIteration:
+        raise RuntimeError("Inner SGKF could not produce a split. Not enough sites or samples?")
+
+    X_train_in = X_trainval[torch.tensor(inner_tr_idx)]
+    X_val_in   = X_trainval[torch.tensor(inner_val_idx)]
+
+    print(f"[INNER] Train: {len(X_train_in)} | Val: {len(X_val_in)}")
+    y_tr, sites_tr, _ = _extract_y_sites_indices(X_train_in)
+    y_vl, sites_vl, _ = _extract_y_sites_indices(X_val_in)
+    print(f"[INNER] Train label counts: {np.bincount(y_tr)} | Val label counts: {np.bincount(y_vl)}")
+
+    # Ensure float features (some collators keep numpy dtypes)
+    X_train_in.data.x = torch.as_tensor(X_train_in.data.x, dtype=torch.float32)
+    X_val_in.data.x   = torch.as_tensor(X_val_in.data.x,   dtype=torch.float32)
+    X_test_out.data.x = torch.as_tensor(X_test_out.data.x, dtype=torch.float32)
+
+    # DataLoaders
+    from torch_geometric.loader import DataLoader
+    print(f"batch size: {BATCH_SIZE}, drop_last(train): {DROP_LAST_TRAIN}")
+    train_in_loader = DataLoader(X_train_in, batch_size=BATCH_SIZE, shuffle=True,
+                                 drop_last=DROP_LAST_TRAIN, pin_memory=PIN)
+    val_loader      = DataLoader(X_val_in,   batch_size=BATCH_SIZE, shuffle=False,
+                                 drop_last=False, pin_memory=PIN)
+    test_out_loader = DataLoader(X_test_out, batch_size=BATCH_SIZE, shuffle=False,
+                                 drop_last=False, pin_memory=PIN)
+
+    # steps/epochs for schedulers
+    train_length = len(X_train_in)
+    with open_dict(cfg):
+        cfg.steps_per_epoch = (train_length - 1) // BATCH_SIZE + 1
+        cfg.total_steps = cfg.steps_per_epoch * cfg.training.epochs
+        # Also stash which site is held out (handy for logging)
+        cfg.heldout_site_code = int(heldout_site)
+
+    return [train_in_loader, val_loader, test_out_loader]
+
 
 def init_dataloader_with_edges(cfg: DictConfig,
                                final_timeseries: torch.tensor,
                                final_pearson: torch.tensor,
                                labels: torch.tensor,
                                dataset):
+    print(f"Dataset size: {len(dataset)}")
+    print(f"Dataset labels: {dataset.data.y.shape}, {dataset.data.y.dtype}")
+    print(f"Dataset features: {dataset.data.x.shape}, {dataset.data.x.dtype}")
+    print(f"Dataset edge_index: {dataset.data.edge_index.shape}, {dataset.data.edge_index.dtype}")
+    print(f"Dataset edge_attr: {dataset.data.edge_attr.shape}, {dataset.data.edge_attr.dtype}")
+    print(f"Dataset index: {dataset.data.index.shape}, {dataset.data.index.dtype}")
+    # print(f"Dataset ts shape: {dataset.data.ts.shape}, {dataset.data.ts.dtype}  ")
+    print("Unique labels:", torch.unique(dataset.data.y))
+
     if cfg.model.name=='SpatioTemporalModel' or cfg.model.name=='BrainGNN':
         dataset.data.y = torch.tensor(dataset.data.y, dtype=torch.int64)
     else:
@@ -85,6 +237,9 @@ def init_dataloader_with_edges(cfg: DictConfig,
         # test_out_loader = DataLoader(X_test_out, batch_size=cfg.dataset.batch_size, shuffle=False)
 
         # Modify your data loading
+        # print("X_train_in size:", len(X_train_in))
+        # print("X_val_in size:", len(X_val_in))
+        print(f'batch size: {cfg.dataset.batch_size}, drop_last: {cfg.dataset.drop_last}')
         train_in_loader = DataLoader(X_train_in, batch_size=cfg.dataset.batch_size, 
                                     shuffle=True, drop_last=True, pin_memory=True)
         val_loader = DataLoader(X_val_in, batch_size=cfg.dataset.batch_size, 

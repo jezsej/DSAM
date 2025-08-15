@@ -5,14 +5,14 @@ val_batch_size: 8
 train_set: 0.70
 val_set: 0.15
 time_points: 1200
-node_feature: /data/users3/bthapaliya/BrainNetworkTransformer-main/hcpinputs/hcpsFNCFiltered.npy
-time_seires: /data/users3/bthapaliya/BrainNetworkTransformer-main/hcpinputs/timeseriesdata.npy
-node_id: /data/users3/bthapaliya/BrainNetworkTransformer-main/hcpinputs/subjectIds.npy
-seires_id: /data/users3/bthapaliya/BrainNetworkTransformer-main/hcpinputs/subjectIds.npy
-label: /data/users3/bthapaliya/BrainNetworkTransformer-main/hcpinputs/genderLabels.npy
+node_feature: /Users/jessessempijja/Documents/Adulting/Education/MSc/Dissertation/DSAM/DSAM/dataset/hcp_sample/blobs/hcpsFNCFiltered.npy
+time_seires: /Users/jessessempijja/Documents/Adulting/Education/MSc/Dissertation/DSAM/DSAM/dataset/hcp_sample/blobs/timeseriesdata.npy
+node_id: /Users/jessessempijja/Documents/Adulting/Education/MSc/Dissertation/DSAM/DSAM/dataset/hcp_sample/blobs/subjectIds.npy
+seires_id: /Users/jessessempijja/Documents/Adulting/Education/MSc/Dissertation/DSAM/DSAM/dataset/hcp_sample/blobs/subjectIds.npy
+label: /Users/jessessempijja/Documents/Adulting/Education/MSc/Dissertation/DSAM/DSAM/dataset/hcp_sample/blobs/labels_aligned.npy
 drop_last: True
 stratified: False
 
 regression: False
-column: sex
+column: gender
 num_classes: 2

@@ -103,7 +103,10 @@ class MyMessagePassing(torch.nn.Module):
                             size[idx] = tmp.size(dim) #Get size of x = 3392 - size[0] = 3392
                         if size[idx] != tmp.size(dim):
                             raise ValueError(__size_error_msg__)
-
+                        print("tmp.shape:", tmp.shape)
+                        print("edge_index max:", edge_index[idx].max().item())
+                        print("edge_index min:", edge_index[idx].min().item())
+                        print("edge_index shape:", edge_index.shape)
                         tmp = torch.index_select(tmp, dim, edge_index[idx]) #tmp is x, dim is 0 and edge_index is 000000001111122222...3391
                         message_args.append(tmp)
             else:

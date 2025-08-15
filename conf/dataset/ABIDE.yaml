@@ -4,6 +4,15 @@ test_batch_size: 16
 val_batch_size: 16
 train_set: 0.7
 val_set: 0.1
-path: /local/home/xkan/ABIDE/abide.npy
+path: /Users/jessessempijja/Documents/Adulting/Education/MSc/Dissertation/DSAM/DSAM/dataset/abide/abide.npy
+timeseries: /Users/jessessempijja/Documents/Adulting/Education/MSc/Dissertation/DSAM/DSAM/dataset/abide/blobs/timeseriesdata.npy
+labels: /Users/jessessempijja/Documents/Adulting/Education/MSc/Dissertation/DSAM/DSAM/dataset/abide/blobs/labels.npy
+subject_ids: /Users/jessessempijja/Documents/Adulting/Education/MSc/Dissertation/DSAM/DSAM/dataset/abide/blobs/subjectIds.npy
+site: /Users/jessessempijja/Documents/Adulting/Education/MSc/Dissertation/DSAM/DSAM/dataset/abide/blobs/site.npy
+fnc: /Users/jessessempijja/Documents/Adulting/Education/MSc/Dissertation/DSAM/DSAM/dataset/abide/blobs/fncdata.npy
+ados: /Users/jessessempijja/Documents/Adulting/Education/MSc/Dissertation/DSAM/DSAM/dataset/abide/blobs/ados.npy
 stratified: True
 drop_last: True
+time_points: 124
+n_sites: 17
+grl_lambda: 0.1

@@ -25,7 +25,7 @@ class LRScheduler:
         warm_up_steps = lr_config.warm_up_steps
         total_steps = self.training_config.total_steps
 
-
+        print(f"Step: {step}, Total Steps: {total_steps}, Warm Up Steps: {warm_up_steps}, Base LR: {base_lr}, Target LR: {target_lr}, Warm Up From: {warm_up_from}")
         assert 0 <= step <= total_steps
         if step < warm_up_steps:
             current_ratio = step / warm_up_steps

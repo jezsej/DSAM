@@ -137,8 +137,12 @@ class MyGINConv(MyMessagePassing):
 
     def forward(self, x, edge_index, edge_weight=None, pseudo=None, size=None):
         if size is None and torch.is_tensor(x):
+            print(f'edge_index.shape: {edge_index.shape}, edge_weight.shape: {edge_weight.shape}')
+            print(f'edge_index max: {edge_index.max()}, edge_index min: {edge_index.min()}')
             edge_index, edge_weight = add_remaining_self_loops(edge_index, edge_weight, 1, x.size(0))
-
+            print(f'in channels: {self.in_channels}, out channels: {self.out_channels}, pseudo shape: {pseudo.shape}')
+            print("Input to Linear:", x.shape)
+            print("Linear weight shape:", self.nn[0].weight.shape)
         # Apply the nn to transform input features
         weight = self.nn(pseudo).view(-1, self.in_channels, self.out_channels)
 

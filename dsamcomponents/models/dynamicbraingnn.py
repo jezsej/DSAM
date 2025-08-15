@@ -13,7 +13,7 @@ from dsamcomponents.models.bgnngingraphconv import MyGINConv
 
 ##########################################################################################################################
 class CustomNetwork(torch.nn.Module):
-    def __init__(self, indim, ratio, nclass, n_hidden_layers, n_fc_layers, k, fc_dropout=0.2,R=100):
+    def __init__(self, indim, ratio, nclass, n_hidden_layers, n_fc_layers, k, fc_dropout=0.2,R=78):
         '''
 
         :param indim: (int) node feature dimension

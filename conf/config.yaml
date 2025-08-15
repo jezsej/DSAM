@@ -1,5 +1,5 @@
 defaults:
-  - dataset: HCP
+  - dataset: abide
   - model: dsam # brainnetcnn, fbnetgen, bnt, transformer, dsam, braingnn, gfine, thc, dism
   - optimizer: adam
   - training: basic_training

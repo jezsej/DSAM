@@ -142,7 +142,7 @@ class EarlyStopping:
         self.delta = delta
         self.model_saving_name = model_saving_name
         self.trace_func = trace_func
-        self.best_model_metrics = {'loss': np.Inf}
+        self.best_model_metrics = {'loss': np.inf}
 
     def __call__(self, val_metrics, model, label_scaler=None):
         self.epochs_run += 1

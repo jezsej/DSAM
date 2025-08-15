@@ -50,11 +50,13 @@ class TemporalBlock(nn.Module):
 
     def init_weights(self):
         self.conv1.weight.data.normal_(0, 0.01)
+        # print("model weight dtype:", self.conv1.weight.dtype)
         self.conv2.weight.data.normal_(0, 0.01)
         if self.downsample is not None:
             self.downsample.weight.data.normal_(0, 0.01)
 
     def forward(self, x):
+        # print("TB x dtype:", x.dtype)
         out = self.net(x)
         res = x if self.downsample is None else self.downsample(x)
         return self.relu(out + res)
@@ -80,6 +82,7 @@ class TemporalConvNet(nn.Module):
 
 
     def forward(self, x):
+        # print("TCN x dtype:", x.dtype)
         output = self.network(x)
 
         # Split the output into low, medium, and high-level features
